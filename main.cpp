@@ -4,6 +4,7 @@
 
 int main() {
     std::string input = "if(a==1_0000_0_000u32){return 0;}";
-    Tokenizer::ShowOutput(Tokenizer::tokenize(input));
+    Tokenizer t(input);
+    t.ShowOutput(t.tokenize());
     return 0;
 }

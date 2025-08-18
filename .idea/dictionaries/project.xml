@@ -9,7 +9,9 @@
       <w>isize</w>
       <w>llet</w>
       <w>lloop</w>
+      <w>lnum</w>
       <w>mmatch</w>
+      <w>rnum</w>
       <w>rreturn</w>
       <w>sstatic</w>
       <w>sstruct</w>

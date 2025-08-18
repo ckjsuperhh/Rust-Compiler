@@ -4,53 +4,236 @@
 
 #ifndef AST_NODE_H
 #define AST_NODE_H
+#include <cassert>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
+#include "semantic.h"
+class SemanticAnalyzer;
+enum class TypeName;
+enum class TypeName {
+    Int,Float,Bool,Void,
+    BasicType,
+    ArrayType,
+    LiteralExpr,
+    InfiniteLoopExpr,
+    BlockExpr,
+    ArrayInitExpr,
+    ArrayAccessExpr,
+    VariableExpr,
+    BinaryExpr,
+    UnaryExpr,
+    PathExpr,
+    GroupedExpr,
+    TupleExpr,
+    TupleIndexExpr,
+    FieldAccessExpr,
+    CallExpr,
+    MethodCallExpr,
+    StructExpr,
+    IfExpr,
+    WhileLoopExpr,
+    ExitStmt,
+    ForLoopStmt,
+    FnStmt,
+    WhileLetExpr,
+    ContinueExpr,
+    BreakExpr,
+    RangeExpr,
+    ReturnExpr,
+    LetStmt,
+    MatchExpr,
+    BlockStmt,
+    IfStmt,
+    WhileLoopStmt,
+    WhileLetStmt,
+    InfiniteLoopStmt,
+    UnderscoreExpr,
+    Error,
+    TupleType,
+    StructType,
+    ErrorType,
+    Uint,
+    String,
+};
 
-namespace AST {
     struct BlockStmt;
 
     struct ASTNode {
         virtual ~ASTNode() = default;
+        virtual void accept(SemanticAnalyzer& visitor) = 0;
         virtual void print() const =0;
+        virtual TypeName get_type () const=0;
     };
 
 
     struct Type:ASTNode {
+        TypeName type;
         ~Type() override = default;
-
-        void print() const override =0;
+        explicit Type(const TypeName t):type(t){}
+        void accept(SemanticAnalyzer& visitor) override =0;
+        void print() const override {
+            std::cout<<"type"<<std::endl;
+        }
+        [[nodiscard]] TypeName get_type () const override {
+            return type;
+        }
+        virtual bool equals(const Type* other)const=0;
+        virtual std::string toString() const=0;
+        bool operator==(const Type &other) const {
+            return equals(&other);
+        }
     };
 
     struct BasicType : Type {
-        std::string name;
-
-        explicit BasicType(std::string n): name(std::move(n)) {
+        TypeName kind;
+        explicit BasicType(const TypeName k): Type(TypeName::BasicType), kind(k) {}
+        bool equals(const Type*other)const override {
+            if (auto basic=dynamic_cast<const BasicType*>(other)) {
+                return basic->kind==kind;
+            }
+            return false;//如果dynamic_cast失败，则必定不是相同的类型
         }
-
+        std::string toString() const override {
+            switch (kind) {
+                case TypeName::Int: return "int";
+                case TypeName::Float: return "float";
+                case TypeName::Bool: return "bool";
+                case TypeName::String: return "string";
+                case TypeName::Uint: return "unit";
+                default: return "unknown";
+            }
+        }
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
-            std::cout << name;
+            std::cout << this->toString();
         }
     };
 
     struct ArrayType : Type {
-        std::shared_ptr<Type> elem_type; //似乎可以防止被重复调用，但是略显没有必要？
+        std::shared_ptr<Type> elementType;  // 嵌套的元素类型
+        int dimension;  // 数组维度（如2表示二维数组）
         int length;
-
-        ArrayType(Type *e, int l): elem_type(e), length(l) {
+        explicit ArrayType(std::shared_ptr<Type> elementType,int l, int dimension = 1)
+            : Type(TypeName::ArrayType), elementType(std::move(elementType)), dimension(dimension), length(l) {
+            assert(this->elementType != nullptr);
+            assert(dimension > 0);
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "[";
-            elem_type->print();
+            elementType->print();
             std::cout << "; " << length << "]";
+        }
+
+        bool equals(const Type* other) const override {
+            if (auto* array = dynamic_cast<const ArrayType*>(other)) {
+                // 数组类型相等需满足：元素类型相同 + 维度相同
+                return dimension == array->dimension &&
+                       elementType->equals(array->elementType.get())&&
+                           length==array->length;
+            }
+            return false;
+        }
+
+        std::string toString() const override {
+            std::string dims;
+            for (int i = 0; i < dimension; ++i) {
+                dims += "[]";
+            }
+            return elementType->toString() + dims;
         }
 
         ~ArrayType() override = default;
     };
+
+    struct TupleType:Type {
+        std::vector<std::shared_ptr<Type>> elementTypes;
+        explicit TupleType(std::vector<std::shared_ptr<Type>> elementTypes)
+        :Type(TypeName::TupleType), elementTypes(std::move(elementTypes)) {}
+        bool equals(const Type*other)const override {
+            if (auto *tuple=dynamic_cast<const TupleType*>(other)) {
+                if (elementTypes.size()!=tuple->elementTypes.size()) {
+                    return false;
+                }
+                for (size_t i=0;i<elementTypes.size();++i) {
+                    if (!elementTypes[i]->equals(tuple->elementTypes[i].get())) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+        std::string toString() const override {
+            std::string str = "(";
+            for (size_t i = 0; i < elementTypes.size(); ++i) {
+                if (i > 0) str += ", ";
+                str += elementTypes[i]->toString();
+            }
+            str += ")";
+            return str;
+        }
+        void print() const override {
+
+        }
+    };
+
+struct StructType:Type {
+    struct Field {
+        std::string name;
+        std::shared_ptr<Type> type;
+    };
+    std::vector<Field> fields;
+    explicit StructType(std::vector<Field> f):Type(TypeName::StructType),fields(std::move(f)){}
+    bool equals(const Type* other) const override {
+        if (auto* structType = dynamic_cast<const StructType*>(other)) {
+            // 结构体类型相等需满足：字段数量相同 + 每个字段的名称和类型对应相同
+            if (fields.size() != structType->fields.size()) {
+                return false;
+            }
+            for (size_t i = 0; i < fields.size(); ++i) {
+                if (fields[i].name != structType->fields[i].name ||
+                    !fields[i].type->equals(structType->fields[i].type.get())) {
+                    return false;
+                    }
+            }
+            return true;
+        }
+        return false;
+    }
+    std::string toString() const override {
+        std::string str = "struct{";
+        for (size_t i = 0; i < fields.size(); ++i) {
+            if (i > 0) str += ", ";
+            str += fields[i].name + ":" + fields[i].type->toString();
+        }
+        str += "}";
+        return str;
+    }
+    void print() const override {
+
+    }
+};
+class ErrorType : public Type {
+public:
+    explicit ErrorType():Type(TypeName::ErrorType){}
+    bool equals(const Type* other) const override {
+        return dynamic_cast<const ErrorType*>(other) != nullptr;
+    }
+void accept(SemanticAnalyzer &visitor) override {
+        throw std::runtime_error("error visiting");
+    }
+    std::string toString() const override {
+        return "error";
+    }
+};
+
+
+
 
     enum class LiteralKind {
         i8,
@@ -67,16 +250,27 @@ namespace AST {
     };
 
     struct Expr:ASTNode {
-        ~Expr() override = default;
-
-        void print() const override = 0;
-    };
-
-    struct LiteralExpr : Expr {
-        std::string value; //用string好像确实挺好解析的,也不需要定义各种各样的东西(反正tokenizer出来还是个string)
-        explicit LiteralExpr(std::string v) : value(std::move(v)) {
+        TypeName type;//前边的type，指明了我现在是一个什么类型的node，比如说literal，path等
+        std::shared_ptr<Type> exprType;//之后再细化了类型的分类，实际上只有很少量的类型需要用到这个，比如具体化我是int，或者说具体表示某个数组
+        explicit Expr(const TypeName t,std::shared_ptr<Type> e): type(t), exprType(std::move(e)) {
         }
 
+        ~Expr() override = default;
+        void accept(SemanticAnalyzer& visitor) override =0 ;
+        void print() const override {
+            std::cout<<"expr"<<std::endl;
+        }
+        [[nodiscard]] TypeName get_type() const {
+            return type;
+        }
+    };
+
+    struct LiteralExpr : Expr {//对于LiteralExpr继承的Expr,在type中存LiteralExpr,在exprType中存具体类型，所以这个内部大概率是BasicType
+        std::string value; //用string好像确实挺好解析的,也不需要定义各种各样的东西(反正tokenizer出来还是个string)
+        explicit LiteralExpr(std::string v,std::shared_ptr<Type> t) : Expr(TypeName::LiteralExpr,std::move(t)), value(std::move(v)) {
+        }
+
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << value << std::endl;
         }
@@ -85,10 +279,11 @@ namespace AST {
     //针对[1,2,3],[[1,2],[3,4]]类似物
     struct ArrayInitExpr : Expr {
         std::vector<std::shared_ptr<Expr> > elements;
-
-        explicit ArrayInitExpr(std::vector<std::shared_ptr<Expr> > es): elements(std::move(es)) {
+        std::shared_ptr<Type>explicit_type;
+        explicit ArrayInitExpr(std::vector<std::shared_ptr<Expr> > es,std::shared_ptr<Type> t,std::shared_ptr<Type> e=nullptr): Expr(TypeName::ArrayInitExpr,std::move(t)), elements(std::move(es)),explicit_type(std::move(e)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "[";
             for (size_t i = 0; i < elements.size(); ++i) {
@@ -104,9 +299,10 @@ namespace AST {
         std::shared_ptr<Expr> array;
         std::shared_ptr<Expr> index;
 
-        ArrayAccessExpr(std::shared_ptr<Expr> a, std::shared_ptr<Expr> i): array(std::move(a)), index(std::move(i)) {
+        ArrayAccessExpr(std::shared_ptr<Expr> a, std::shared_ptr<Expr> i,std::shared_ptr<Type> t): Expr(TypeName::ArrayAccessExpr,std::move(t)), array(std::move(a)), index(std::move(i)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             array->print();
             std::cout << "[";
@@ -119,9 +315,10 @@ namespace AST {
     struct VariableExpr : Expr {
         std::string name;
 
-        explicit VariableExpr(std::string n): name(std::move(n)) {
+        explicit VariableExpr(std::string n,std::shared_ptr<Type> t): Expr(TypeName::VariableExpr,std::move(t)), name(std::move(n)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << name;
         }
@@ -133,10 +330,11 @@ namespace AST {
         std::string op;
         std::shared_ptr<Expr> right;
 
-        BinaryExpr(std::shared_ptr<Expr> left, std::string op, std::shared_ptr<Expr> right)
-            : left(std::move(left)), op(std::move(op)), right(std::move(right)) {
+        BinaryExpr(std::shared_ptr<Expr> left, std::string op, std::shared_ptr<Expr> right,std::shared_ptr<Type> t)
+            : Expr(TypeName::BinaryExpr,std::move(t)), left(std::move(left)), op(std::move(op)), right(std::move(right)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "(";
             left->print();
@@ -150,10 +348,11 @@ namespace AST {
         std::string op;
         std::shared_ptr<Expr> right;
 
-        UnaryExpr(std::string op, std::shared_ptr<Expr> right)
-            : op(std::move(op)), right(std::move(right)) {
+        UnaryExpr(std::string op, std::shared_ptr<Expr> right,std::shared_ptr<Type> t)
+            : Expr(TypeName::UnaryExpr,std::move(t)), op(std::move(op)), right(std::move(right)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "(";
             std::cout << op << " ";
@@ -165,9 +364,10 @@ namespace AST {
     struct PathExpr : Expr {
         std::vector<std::string> segments;
 
-        explicit PathExpr(std::vector<std::string> s): segments(std::move(s)) {
+        explicit PathExpr(std::vector<std::string> s,std::shared_ptr<Type> t): Expr(TypeName::PathExpr,std::move(t)), segments(std::move(s)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             for (int i = 0; i < segments.size(); i++) {
                 if (i != 0) {
@@ -176,15 +376,27 @@ namespace AST {
                 std::cout << segments[i];
             }
         }
+        std::string PathExpr::get_identifier() const {  // 建议加const
+            if (segments.empty()) {
+                throw std::runtime_error("Path expression has no segments");
+            }
+
+            std::string ans = segments[0];
+            for (size_t i = 1; i < segments.size(); ++i) {  // 用size_t更匹配容器索引
+                ans += "::" + segments[i];
+            }
+            return ans;
+        }
     };
 
     struct GroupedExpr : Expr {
         std::shared_ptr<Expr> inner;
 
-        explicit GroupedExpr(std::shared_ptr<Expr> i)
-            : inner(std::move(i)) {
+        explicit GroupedExpr(std::shared_ptr<Expr> i,std::shared_ptr<Type> t)
+            : Expr(TypeName::GroupedExpr,std::move(t)), inner(std::move(i)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << " (";
             inner->print();
@@ -195,10 +407,11 @@ namespace AST {
     struct TupleExpr : Expr {
         std::vector<std::shared_ptr<Expr> > elements;
 
-        explicit TupleExpr(std::vector<std::shared_ptr<Expr> > elems)
-            : elements(std::move(elems)) {
+        explicit TupleExpr(std::vector<std::shared_ptr<Expr> > elems,std::shared_ptr<Type> t)
+            : Expr(TypeName::TupleExpr,std::move(t)), elements(std::move(elems)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "(";
             for (size_t i = 0; i < elements.size(); ++i) {
@@ -219,10 +432,11 @@ namespace AST {
         std::shared_ptr<Expr> tuple;
         size_t index;
 
-        TupleIndexExpr(std::shared_ptr<Expr> t, size_t i)
-            : tuple(std::move(t)), index(i) {
+        TupleIndexExpr(std::shared_ptr<Expr> t, size_t i,std::shared_ptr<Type> ty)
+            : Expr(TypeName::TupleIndexExpr,std::move(ty)), tuple(std::move(t)), index(i) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             tuple->print();
             std::cout << "." << index;
@@ -233,10 +447,11 @@ namespace AST {
         std::shared_ptr<Expr> target;
         std::string field_name;
 
-        FieldAccessExpr(std::shared_ptr<Expr> t, std::string f)
-            : target(std::move(t)), field_name(std::move(f)) {
+        FieldAccessExpr(std::shared_ptr<Expr> t, std::string f,std::shared_ptr<Type> ty)
+            : Expr(TypeName::FieldAccessExpr,std::move(ty)), target(std::move(t)), field_name(std::move(f)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             target->print();
             std::cout << "." << field_name;
@@ -247,10 +462,11 @@ namespace AST {
         std::shared_ptr<Expr> receiver;
         std::vector<std::shared_ptr<Expr> > arguments;
 
-        CallExpr(std::shared_ptr<Expr> r, std::vector<std::shared_ptr<Expr> > a)
-            : receiver(std::move(r)), arguments(std::move(a)) {
+        CallExpr(std::shared_ptr<Expr> r, std::vector<std::shared_ptr<Expr> > a,std::shared_ptr<Type> t)
+            : Expr(TypeName::CallExpr,std::move(t)), receiver(std::move(r)), arguments(std::move(a)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             receiver->print();
             std::cout << "(";
@@ -269,10 +485,11 @@ namespace AST {
         std::string method_name;
         std::vector<std::shared_ptr<Expr> > arguments;
 
-        MethodCallExpr(std::shared_ptr<Expr> r, std::string m, std::vector<std::shared_ptr<Expr> > a)
-            : receiver(std::move(r)), method_name(std::move(m)), arguments(std::move(a)) {
+        MethodCallExpr(std::shared_ptr<Expr> r, std::string m, std::vector<std::shared_ptr<Expr> > a,std::shared_ptr<Type> t)
+            : Expr(TypeName::MethodCallExpr,std::move(t)), receiver(std::move(r)), method_name(std::move(m)), arguments(std::move(a)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             receiver->print();
             std::cout << "." << method_name << "(";
@@ -298,10 +515,10 @@ namespace AST {
         std::vector<StructField> fields;
         std::shared_ptr<Expr> base; //比如let c3 = Color{1: 0, ..c2}; 只有第二个值跟c2不同
         bool has_base;
-
+        void accept(SemanticAnalyzer& visitor) override ;
         StructExpr(std::shared_ptr<Expr> n, std::vector<StructField> f,
-                   std::shared_ptr<Expr> b, bool h)
-            : name(std::move(n)), fields(std::move(f)),
+                   std::shared_ptr<Expr> b, bool h,std::shared_ptr<Type> t)
+            : Expr(TypeName::StructExpr,std::move(t)), name(std::move(n)), fields(std::move(f)),
               base(std::move(b)), has_base(h) {
         }
 
@@ -311,9 +528,16 @@ namespace AST {
 
 
     struct Stmt:ASTNode {
+        TypeName type;
         ~Stmt() override = default;
-
-        void print() const override = 0;
+        Stmt(const TypeName t):type(t){}
+        void accept(SemanticAnalyzer& visitor)=0;
+        void print() const override {
+            std::cout<<"stmt"<<std::endl;
+        }
+        [[nodiscard]] TypeName get_type() const {
+            return type;
+        }
     };
 
     // 块表达式,如 { a += 1; a }(我觉得还是只用于处理表达式吧，后续跟函数相关的块先别管)
@@ -323,10 +547,11 @@ namespace AST {
         bool is_const;
         bool is_unsafe;
 
-        BlockExpr(std::vector<std::shared_ptr<Stmt> > stmts, std::shared_ptr<Expr> r, const bool c, const bool u)
-            : statements(std::move(stmts)), result_expr(std::move(r)), is_const(c), is_unsafe(u) {
+        BlockExpr(std::vector<std::shared_ptr<Stmt> > stmts, std::shared_ptr<Expr> r, const bool c, const bool u,std::shared_ptr<Type> t)
+            : Expr(TypeName::BlockExpr,std::move(t)), statements(std::move(stmts)), result_expr(std::move(r)), is_const(c), is_unsafe(u) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             if (is_const) {
                 std::cout << "const ";
@@ -353,9 +578,10 @@ namespace AST {
         std::shared_ptr<Expr> condition;
         std::shared_ptr<BlockExpr> then_branch;
         std::shared_ptr<Expr> else_branch; //此处如果是else if，那么就是指向一个IfExpr,直接是else就是指向一个BlockExpr
-        IfExpr(std::shared_ptr<Expr> c, std::shared_ptr<BlockExpr> t, std::shared_ptr<Expr> e = nullptr) : condition(std::move(c)), then_branch(std::move(t)), else_branch(std::move(e)) {
+        IfExpr(std::shared_ptr<Expr> c, std::shared_ptr<BlockExpr> t, std::shared_ptr<Expr> e = nullptr,std::shared_ptr<Type> ty) : Expr(TypeName::IfExpr,std::move(ty)), condition(std::move(c)), then_branch(std::move(t)), else_branch(std::move(e)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "if (";
             condition->print();
@@ -371,17 +597,19 @@ namespace AST {
     struct LoopExpr : Expr {
         //不存在标签
         std::shared_ptr<BlockExpr> body; // 循环体
-        explicit LoopExpr(std::shared_ptr<BlockExpr> b)
-            : body(std::move(b)) {
+        explicit LoopExpr(const TypeName t,std::shared_ptr<BlockExpr> b,std::shared_ptr<Type> ty)
+            : Expr(t,std::move(ty)), body(std::move(b)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) =0;
         void print() const override = 0;
     };
 
     struct InfiniteLoopExpr : LoopExpr {
         // 继承基类构造函数（参数类型匹配）
-        using LoopExpr::LoopExpr;
-
+        explicit InfiniteLoopExpr(std::shared_ptr<BlockExpr> b,std::shared_ptr<Type> ty) : LoopExpr(TypeName::InfiniteLoopExpr,std::move(b),std::move(ty)) {
+        }
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "loop {\n";
             body->print(); // 打印循环体
@@ -391,9 +619,9 @@ namespace AST {
 
     struct WhileLoopExpr : LoopExpr {
         std::shared_ptr<Expr> condition; // 循环条件
-        WhileLoopExpr(std::shared_ptr<Expr> c, std::shared_ptr<BlockExpr> b) : LoopExpr(std::move(b)), condition(std::move(c)) {
+        WhileLoopExpr(std::shared_ptr<Expr> c, std::shared_ptr<BlockExpr> b,std::shared_ptr<Type> ty) : LoopExpr(TypeName::WhileLoopExpr,std::move(b),std::move(ty)), condition(std::move(c)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "while ";
             condition->print();
@@ -405,11 +633,10 @@ namespace AST {
 
     struct ExitStmt : Stmt {
         std::optional<int> status_code;
-
-        ExitStmt() {
+        void accept(SemanticAnalyzer& visitor) override ;
+        ExitStmt(): Stmt(TypeName::ExitStmt) {
         }
-
-        ExitStmt(int s): status_code(s) {
+        explicit ExitStmt(int s): Stmt(TypeName::ExitStmt), status_code(s) {
         }
 
         void print() const override {
@@ -432,12 +659,12 @@ namespace AST {
         std::optional<std::string> return_type;
         std::shared_ptr<BlockStmt> body;
 
-        FnStmt(std::string n, std::vector<Param> p, std::optional<std::string> r, std::shared_ptr<BlockStmt> b): name(std::move(n)), parameters(std::move(p)), return_type(std::move(r)), body(std::move(b)) {
+        FnStmt(std::string n, std::vector<Param> p, std::optional<std::string> r, std::shared_ptr<BlockStmt> b): Stmt(TypeName::FnStmt), name(std::move(n)), parameters(std::move(p)), return_type(std::move(r)), body(std::move(b)) {
         }
 
-        FnStmt(std::string n, std::vector<Param> p, std::shared_ptr<BlockStmt> b): name(std::move(n)), parameters(std::move(p)), body(std::move(b)) {
+        FnStmt(std::string n, std::vector<Param> p, std::shared_ptr<BlockStmt> b):Stmt(TypeName::FnStmt), name(std::move(n)), parameters(std::move(p)), body(std::move(b)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
         }
     };
@@ -446,22 +673,12 @@ namespace AST {
     struct Pattern :ASTNode{
         void print() const override = 0; // 纯虚函数，要求派生类实现打印
         ~Pattern() override = default;
-
-        // 允许移动，禁止复制（因包含unique_ptr成员）
-        Pattern() = default;
-
-        Pattern(const Pattern &) = delete;
-
-        Pattern &operator=(const Pattern &) = delete;
-
-        Pattern(Pattern &&) = default;
-
-        Pattern &operator=(Pattern &&) = default;
+        void accept(SemanticAnalyzer& visitor) override =0 ;
     };
 
     struct WildcardPattern : Pattern {
         using Pattern::Pattern;
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "_";
         }
@@ -471,7 +688,7 @@ namespace AST {
     struct VariablePattern : Pattern {
         std::string name; // 变量名（如 "x"）
         std::optional<std::shared_ptr<Pattern> > guard; // 可选的绑定守卫（如 @ 1..=5）
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << name;
             if (guard) {
@@ -486,7 +703,7 @@ namespace AST {
         std::shared_ptr<Expr> value; // 字面量值（整数、字符串等）
         explicit LiteralPattern(std::shared_ptr<Expr> v): value(std::move(v)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             value->print();
         }
@@ -496,7 +713,7 @@ namespace AST {
     struct OptionPattern : Pattern {
         bool is_some; // true 表示 Some，false 表示 None
         std::shared_ptr<Pattern> inner; // Some(x) 中的 x（None 时为空）
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             if (is_some) {
                 std::cout << "Some(";
@@ -511,9 +728,9 @@ namespace AST {
     // 4. 元组模式（如 (a, b)、(x, _, z)）
     struct TuplePattern : Pattern {
         std::vector<std::shared_ptr<Pattern> > elements; // 元组中的子模式
-        TuplePattern(std::vector<std::shared_ptr<Pattern> > e): elements(std::move(e)) {
+        explicit TuplePattern(std::vector<std::shared_ptr<Pattern> > e): elements(std::move(e)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "(";
             for (size_t i = 0; i < elements.size(); ++i) {
@@ -528,7 +745,7 @@ namespace AST {
         std::string enum_name;
         std::string variant_name;
         std::vector<std::shared_ptr<Pattern> > arguments;
-
+        void accept(SemanticAnalyzer& visitor) override ;
         VariantPattern(std::string e, std::string v, std::vector<std::shared_ptr<Pattern> > a): enum_name(std::move(e)), variant_name(std::move(v)), arguments(std::move(a)) {
         }
 
@@ -546,8 +763,8 @@ namespace AST {
     struct StructPattern : Pattern {
         std::optional<std::string> struct_name;
         std::vector<StructFieldPattern> fields;
-
-        StructPattern(std::optional<std::string> s, std::vector<StructFieldPattern> f): struct_name(s), fields(f) {
+        void accept(SemanticAnalyzer& visitor) override ;
+        StructPattern(const std::optional<std::string> &s, const std::vector<StructFieldPattern> &f): struct_name(s), fields(f) {
         }
 
         void print() const override {
@@ -560,7 +777,7 @@ namespace AST {
         bool inclusive; // 是否包含结束值
         RangePattern(std::shared_ptr<Pattern> s, std::shared_ptr<Pattern> e, bool i): start(std::move(s)), end(std::move(e)), inclusive(i) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
         }
     };
@@ -571,7 +788,7 @@ namespace AST {
 
         explicit BindingPattern(std::string name) : name(std::move(name)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
         }
     };
@@ -583,12 +800,13 @@ namespace AST {
         WhileLetExpr(
             std::shared_ptr<Pattern> p,
             std::shared_ptr<Expr> s,
-            std::shared_ptr<BlockExpr> b
-        ) : LoopExpr(std::move(b)),
+            std::shared_ptr<BlockExpr> b,
+            std::shared_ptr<Type> ty
+        ) : LoopExpr(TypeName::WhileLetExpr,std::move(b),std::move(ty)),
             pattern(std::move(p)),
             scrutinee(std::move(s)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const {
             std::cout << "while let ";
             pattern->print();
@@ -600,9 +818,10 @@ namespace AST {
 
     struct ContinueExpr : Expr {
         std::optional<std::string> label; // 可选标签，如 'label
-        ContinueExpr(std::optional<std::string> label) : label(std::move(label)) {
+        explicit ContinueExpr(std::optional<std::string> label,std::shared_ptr<Type> t) : Expr(TypeName::ContinueExpr,std::move(t)), label(std::move(label)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "continue ";
             if (label.has_value()) {
@@ -615,10 +834,11 @@ namespace AST {
         std::optional<std::string> label;
         std::shared_ptr<Expr> value;
 
-        BreakExpr(std::optional<std::string> label, std::shared_ptr<Expr> value)
-            : label(std::move(label)), value(std::move(value)) {
+        BreakExpr(std::optional<std::string> label, std::shared_ptr<Expr> value,std::shared_ptr<Type> t)
+            : Expr(TypeName::BreakExpr,std::move(t)), label(std::move(label)), value(std::move(value)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "break ";
             if (label.has_value()) {
@@ -631,10 +851,11 @@ namespace AST {
         std::shared_ptr<Expr> start;
         std::shared_ptr<Expr> end;
         bool is_inclusive; //  true 表示 ..=（闭区间），false 表示 ..（左闭右开）
-        RangeExpr(std::shared_ptr<Expr> start, std::shared_ptr<Expr> end, const bool is_inclusive)
-            : start(std::move(start)), end(std::move(end)), is_inclusive(is_inclusive) {
+        RangeExpr(std::shared_ptr<Expr> start, std::shared_ptr<Expr> end, const bool is_inclusive,std::shared_ptr<Type> t)
+            : Expr(TypeName::RangeExpr,std::move(t)), start(std::move(start)), end(std::move(end)), is_inclusive(is_inclusive) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
         }
     };
@@ -642,9 +863,10 @@ namespace AST {
     struct ReturnExpr : Expr {
         std::shared_ptr<Expr> value;
 
-        ReturnExpr(std::shared_ptr<Expr> val) : value(std::move(val)) {
+        ReturnExpr(std::shared_ptr<Expr> val,std::shared_ptr<Type> t) : Expr(TypeName::ReturnExpr,std::move(t)), value(std::move(val)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "return ";
             value->print();
@@ -653,6 +875,8 @@ namespace AST {
     };
 
     struct UnderscoreExpr : Expr {
+        UnderscoreExpr(std::shared_ptr<Type> t=nullptr):Expr(TypeName::UnderscoreExpr,std::move(t)){}
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "_";
         }
@@ -670,9 +894,10 @@ namespace AST {
     struct MatchExpr : Expr {
         std::shared_ptr<Expr> target; // 被匹配的目标表达式
         std::vector<MatchArm> arms; // 分支列表
-        MatchExpr(std::shared_ptr<Expr> t, std::vector<MatchArm> a): target(std::move(t)), arms(std::move(a)) {
+        MatchExpr(std::shared_ptr<Expr> t, std::vector<MatchArm> a,std::shared_ptr<Type> ty): Expr(TypeName::MatchExpr,std::move(ty)), target(std::move(t)), arms(std::move(a)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
         }
     };
@@ -682,9 +907,9 @@ namespace AST {
         std::string name;
         std::string type_annotation;
         std::shared_ptr<Expr> expr;
-
+        void accept(SemanticAnalyzer& visitor) override ;
         LetStmt(const bool m, std::string n, std::string t, std::shared_ptr<Expr> e)
-            : is_mutable(m), name(std::move(n)), type_annotation(std::move(t)), expr(std::move(e)) {
+            : Stmt(TypeName::LetStmt), is_mutable(m), name(std::move(n)), type_annotation(std::move(t)), expr(std::move(e)) {
         }
 
         void print() const override {
@@ -698,9 +923,10 @@ namespace AST {
         std::vector<std::shared_ptr<Stmt> > statements;
 
         explicit BlockStmt(std::vector<std::shared_ptr<Stmt> > stmts)
-            : statements(std::move(stmts)) {
+            : Stmt(TypeName::BlockStmt), statements(std::move(stmts)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "{" << std::endl;
             for (const auto &stmt: statements) {
@@ -716,9 +942,10 @@ namespace AST {
         std::shared_ptr<Expr> condition;
         std::shared_ptr<BlockStmt> then_branch;
         std::shared_ptr<Stmt> else_branch; //可能是block，也可能是if
-        IfStmt(std::shared_ptr<Expr> c, std::shared_ptr<BlockStmt> t, std::shared_ptr<Stmt> e): condition(std::move(c)), then_branch(std::move(t)), else_branch(std::move(e)) {
+        IfStmt(std::shared_ptr<Expr> c, std::shared_ptr<BlockStmt> t, std::shared_ptr<Stmt> e): Stmt(TypeName::IfStmt), condition(std::move(c)), then_branch(std::move(t)), else_branch(std::move(e)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "if (";
             condition->print();
@@ -734,16 +961,17 @@ namespace AST {
     struct LoopStmt : Stmt {
         std::shared_ptr<BlockStmt> body;
 
-        explicit LoopStmt(std::shared_ptr<BlockStmt> b)
-            : body(std::move(b)) {
+        explicit LoopStmt(TypeName t,std::shared_ptr<BlockStmt> b)
+            : Stmt(t), body(std::move(b)) {
         }
 
+        void accept(SemanticAnalyzer& visitor) override=0 ;
         void print() const override = 0;
     };
 
     struct InfiniteLoopStmt : LoopStmt {
-        using LoopStmt::LoopStmt;
-
+        InfiniteLoopStmt(std::shared_ptr<BlockStmt> b):LoopStmt(TypeName::InfiniteLoopStmt,b){}
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "loop {\n";
             body->print();
@@ -753,9 +981,9 @@ namespace AST {
 
     struct WhileLoopStmt : LoopStmt {
         std::shared_ptr<Expr> condition; // 循环条件
-        WhileLoopStmt(std::shared_ptr<Expr> c, std::shared_ptr<BlockStmt> b) : LoopStmt(std::move(b)), condition(std::move(c)) {
+        WhileLoopStmt(std::shared_ptr<Expr> c, std::shared_ptr<BlockStmt> b) : LoopStmt(TypeName::WhileLoopStmt,std::move(b)), condition(std::move(c)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "while ";
             condition->print();
@@ -769,9 +997,9 @@ namespace AST {
         std::shared_ptr<Pattern> pattern; // 模式（while let专用）
         std::shared_ptr<Expr> let_expr; // 绑定表达式（while let专用）
         WhileLetStmt(std::shared_ptr<Pattern> p, std::shared_ptr<Expr> e, std::shared_ptr<BlockStmt> b)
-            : LoopStmt(std::move(b)), pattern(std::move(p)), let_expr(std::move(e)) {
+            : LoopStmt(TypeName::WhileLetStmt,std::move(b)), pattern(std::move(p)), let_expr(std::move(e)) {
         }
-
+        void accept(SemanticAnalyzer& visitor) override ;
         void print() const override {
             std::cout << "while let";
             pattern->print();
@@ -787,9 +1015,10 @@ namespace AST {
     struct ForLoopStmt : LoopStmt {
         std::shared_ptr<Pattern> pattern;
         std::shared_ptr<Expr> iterator; // 可迭代对象表达式
+        void accept(SemanticAnalyzer& visitor) override ;
         ForLoopStmt(std::shared_ptr<Pattern> pat, std::shared_ptr<Expr> iter, std::shared_ptr<BlockStmt> b, std::optional<std::string> lab = {})
-            : LoopStmt(std::move(b)), pattern(std::move(pat)), iterator(std::move(iter)) {
+            : LoopStmt(TypeName::ForLoopStmt,std::move(b)), pattern(std::move(pat)), iterator(std::move(iter)) {
         }
     };
-}
+
 #endif //AST_NODE_H

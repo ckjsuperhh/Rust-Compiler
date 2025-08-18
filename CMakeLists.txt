@@ -9,4 +9,5 @@ add_executable(Compiler_trial main.cpp
         AST_node.h
         semantic.h
         semantic.cpp
+        AST_node.cpp
 )
